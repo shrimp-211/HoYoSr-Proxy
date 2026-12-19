@@ -1,0 +1,17 @@
+{
+  "listen": "127.0.0.1",
+  "port": 8080,
+  "unmatched": "direct",
+  "directPorts": [80, 443],
+  "timeoutMs": 30000,
+  "maxConnections": 128,
+  "maxRewriteBytes": 1048576,
+  "rules": [
+    {
+      "domains": ["game.test"],
+      "target": "http://127.0.0.1:21000",
+      "rewriteHosts": ["web.game.test"],
+      "forwardCredentials": false
+    }
+  ]
+}

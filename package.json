@@ -1,0 +1,16 @@
+{
+  "name": "hoyosr-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Loopback HTTP and HTTPS proxy with domain routing and opt-in URL rewriting",
+  "license": "MPL-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "start": "node src/cli.mjs",
+    "check": "node src/cli.mjs --config config.example.json --check",
+    "test": "node --test --test-timeout=12000 \"test/*.test.mjs\""
+  }
+}

@@ -1,0 +1,13 @@
+node_modules/
+coverage/
+.env*
+config.json
+config.*.local.json
+certs/
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+*.log
+.DS_Store
