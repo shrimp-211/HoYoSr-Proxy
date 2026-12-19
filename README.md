@@ -12,7 +12,7 @@
 node src/cli.mjs
 ```
 
-在客户端把 **HTTP 和 HTTPS 代理** 都设为 `http://127.0.0.1:8080`。程序只监听本机，按 Ctrl+C 退出。默认读取当前目录的 `config.json`。没有该文件时启动普通正向代理，不启用任何域名重定向。
+在客户端把 **HTTP 和 HTTPS 代理** 都设为 `http://127.0.0.1:7896`。程序只监听本机，按 Ctrl+C 退出。默认读取当前目录的 `config.json`。没有该文件时启动普通正向代理，不启用任何域名重定向。
 
 ## 在本机验证分流
 
@@ -31,7 +31,7 @@ node src/cli.mjs -c config.example.json
 在第三个终端发出测试请求。Windows PowerShell 可使用 `curl.exe`。
 
 ```sh
-curl --noproxy "" -x http://127.0.0.1:8080 "http://api.game.test/ping?lang=zh"
+curl --noproxy "" -x http://127.0.0.1:7896 "http://api.game.test/ping?lang=zh"
 ```
 
 预期返回以下内容。请求路径保持不变，后端返回的 `https://web.game.test/news` 已被改写。
@@ -61,7 +61,7 @@ node src/cli.mjs --config config.json
 ```json
 {
   "listen": "127.0.0.1",
-  "port": 8080,
+  "port": 7896,
   "unmatched": "deny",
   "rules": [
     {
@@ -84,7 +84,7 @@ node src/cli.mjs --config config.json
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `listen` | `127.0.0.1` | 允许 `127.0.0.1`、`::1` |
-| `port` | `8080` | 设为 0 时由系统分配端口，实际地址在启动时显示 |
+| `port` | `7896` | 设为 0 时由系统分配端口，实际地址在启动时显示 |
 | `unmatched` | `"direct"` | `"deny"` 拒绝全部未匹配请求 |
 | `directPorts` | `[80, 443]` | 仅用于未匹配的直连请求，过滤回环、私网、链路本地等地址。显式配置的后端可使用本机端口 |
 | `timeoutMs` | `30000` | 建连、等待响应头和空闲超时基准，范围 1000–600000 毫秒 |

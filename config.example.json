@@ -1,6 +1,6 @@
 {
   "listen": "127.0.0.1",
-  "port": 8080,
+  "port": 7896,
   "unmatched": "direct",
   "directPorts": [80, 443],
   "timeoutMs": 30000,

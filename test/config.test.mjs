@@ -7,6 +7,13 @@ import { rewrite } from '../src/response.mjs';
 
 const rule = { domains: ['Game.Test.'], target: 'https://origin.game.test' };
 
+test('built-in and sample ports agree; explicit ports take precedence', () => {
+  assert.equal(configure({}).port, 7896);
+  assert.equal(loadConfig('config.example.json').port, 7896);
+  assert.equal(configure({ port: 9090 }).port, 9090);
+  assert.equal(configure({ port: 0 }).port, 0);
+});
+
 test('match by label, prefer longest domain, exclude target', () => {
   const child = { domains: ['cn.game.test'], target: 'https://cn.test' };
   const config = configure({ rules: [rule, child] });
@@ -27,7 +34,7 @@ test('reject malformed or ambiguous config before listening', () => {
   ]) assert.throws(() => configure(value));
   for (const target of [
     'file:///etc', 'http://user@test', 'http://a.test/path', 'https://a.test?q',
-    'https://a.test#frag', 'http://127.0.0.1:8080', 'https://127.1', 'http://a.test:0',
+    'https://a.test#frag', 'http://127.0.0.1:7896', 'https://127.1', 'http://a.test:0',
   ]) assert.throws(() => configure({ rules: [{ ...rule, target }] }));
 });
 

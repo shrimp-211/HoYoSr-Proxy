@@ -85,7 +85,7 @@ export function configure(input, directory = process.cwd()) {
   fields(input, ['listen', 'port', 'unmatched', 'directPorts', 'timeoutMs',
     'maxConnections', 'maxRewriteBytes', 'rules'], 'config');
   const {
-    listen = '127.0.0.1', port = 8080, unmatched = 'direct', directPorts = [80, 443],
+    listen = '127.0.0.1', port = 7896, unmatched = 'direct', directPorts = [80, 443],
     timeoutMs = 30000, maxConnections = 128, maxRewriteBytes = 1048576, rules = [],
   } = input;
   if (!['127.0.0.1', '::1'].includes(listen)) throw new Error('listen must be 127.0.0.1 or ::1');

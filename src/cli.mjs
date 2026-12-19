@@ -12,8 +12,10 @@ async function main() {
     help: { type: 'boolean', short: 'h' },
   } });
   if (values.help) {
+    const defaults = configure({});
     console.log('Usage: node src/cli.mjs [-c config.json] [--check]\n' +
-      'Default: ./config.json if present, otherwise direct proxy on 127.0.0.1:8080.');
+      'Default: ./config.json if present, otherwise direct proxy on ' +
+      defaults.listen + ':' + defaults.port + '.');
     return;
   }
   const path = values.config ?? (existsSync('config.json') ? 'config.json' : undefined);
