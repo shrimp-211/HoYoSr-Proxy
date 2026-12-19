@@ -1,0 +1,13 @@
+{
+  "listen": "127.0.0.1",
+  "port": 7896,
+  "panel": { "remember": true },
+  "activeServer": "local",
+  "servers": [
+    { "id": "local", "name": "本地测试服", "target": "http://127.0.0.1:21000" },
+    { "id": "preview", "name": "预览服务器", "target": "http://127.0.0.1:21001" }
+  ],
+  "rules": [
+    { "domains": ["game.test"], "target": "@server", "rewriteHosts": ["web.game.test"] }
+  ]
+}

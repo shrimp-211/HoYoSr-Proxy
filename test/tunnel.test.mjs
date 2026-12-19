@@ -105,3 +105,25 @@ test('verify HTTPS backend by default and accept a per-rule private CA', async t
   assert.equal((await request(custom, 'http://game.test/')).body.toString(), 'trusted');
   assert.ok((await overTLS(t, custom)).endsWith('trusted'));
 });
+
+test('switching profiles terminates an existing TLS session using a supplied certificate', async t => {
+  const one = await listen(t, http.createServer((_req, res) => res.end('one')));
+  const two = await listen(t, http.createServer((_req, res) => res.end('two')));
+  const server = await proxy(t, '@server', { tls: { certFile, keyFile } }, {
+    panel: {}, servers: [
+      { id: 'one', target: 'http://127.0.0.1:' + one },
+      { id: 'two', target: 'http://127.0.0.1:' + two },
+    ],
+  });
+  const { socket } = await connect(t, server, 'game.test:443');
+  const client = tls.connect({ socket, servername: 'game.test', ca: cert });
+  client.on('error', () => {});
+  await once(client, 'secureConnect');
+  client.write('GET / HTTP/1.1\r\nHost: game.test\r\n\r\n');
+  assert.match((await once(client, 'data'))[0].toString(), /one$/);
+  const closed = new Promise(resolve => client.once('close', resolve));
+  const res = await request(server, '/api/select/two', { method: 'POST', headers: { 'X-HoYoSr': 'panel' } });
+  assert.equal(res.status, 200);
+  await closed;
+  assert.ok((await overTLS(t, server)).endsWith('two'));
+});

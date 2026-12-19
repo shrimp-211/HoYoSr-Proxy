@@ -2,6 +2,8 @@
 import http from 'node:http';
 import https from 'node:https';
 import { once } from 'node:events';
+import { authorized, controls } from './panel.mjs';
+import { via, through, secureSocket } from './upstream.mjs';
 import { authority } from './config.mjs';
 import { allowed, publicLookup } from './direct.mjs';
 import { endToEnd, noTransform, respond } from './response.mjs';
@@ -61,6 +63,21 @@ function forward(req, res, config, agents) {
     agent: rule ? (target.secure ? agents.https : agents.http) : agents.direct,
     ca: target.ca, rejectUnauthorized: true,
   };
+  const proxy = via(config, Boolean(rule));
+  const controller = new AbortController();
+  if (proxy) {
+    // A dedicated socket prevents pooled connections crossing profile boundaries.
+    delete options.agent;
+    options.createConnection = (_options, done) => {
+      through(proxy, target, Boolean(rule), controller.signal).then(socket => {
+        if (controller.signal.aborted) {
+          socket.destroy();
+          throw new Error('Cancelled');
+        }
+        return target.secure ? secureSocket(socket, target) : socket;
+      }).then(socket => done(null, socket), done);
+    };
+  }
   let out;
   try {
     out = transport.request(options);
@@ -69,6 +86,7 @@ function forward(req, res, config, agents) {
   }
   let incoming;
   const timer = setTimeout(() => {
+    controller.abort();
     fail(res, 504);
     out.destroy();
   }, config.timeoutMs);
@@ -84,11 +102,13 @@ function forward(req, res, config, agents) {
     });
   });
   out.setTimeout(config.timeoutMs, () => {
+    controller.abort();
     fail(res, 504);
     out.destroy();
   });
   res.once('close', () => {
     if (!res.writableFinished || !req.complete) {
+      controller.abort();
       incoming?.destroy();
       out.destroy();
     }
@@ -99,6 +119,7 @@ function forward(req, res, config, agents) {
 
 export async function start(config) {
   const { maxConnections, timeoutMs } = config;
+  const control = controls(config);
   const agentOptions = {
     keepAlive: true, maxTotalSockets: maxConnections, maxFreeSockets: 8, timeout: timeoutMs,
   };
@@ -112,9 +133,17 @@ export async function start(config) {
   let stopping = false;
   const handler = (req, res) => {
     if (stopping || active >= maxConnections) return fail(res, 503);
+    if (!req.socket[session]) {
+      if (!control.permits(req.socket.remoteAddress)) return fail(res, 403);
+      if (control.handle(req, res)) return;
+      if (!authorized(req, config)) {
+        res.setHeader('Proxy-Authenticate', 'Basic realm="HoYoSr-Proxy"');
+        return fail(res, 407);
+      }
+    }
     active++;
     res.once('close', () => active--);
-    forward(req, res, config, agents);
+    forward(req, res, control.route(req.socket), agents);
   };
   const options = {
     headersTimeout: Math.min(timeoutMs, 15000), requestTimeout: timeoutMs,
@@ -131,10 +160,16 @@ export async function start(config) {
   }
   server.maxConnections = maxConnections;
   server.on('connection', socket => {
+    if (!control.permits(socket.remoteAddress)) return socket.destroy();
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
   });
-  server.on('connect', (req, socket, head) => tunnel(req, socket, head, config, inner));
+  server.on('connect', (req, socket, head) => {
+    if (!control.permits(socket.remoteAddress)) return socket.destroy();
+    if (!authorized(req, config)) return refuse(socket, 407);
+    control.track(socket);
+    tunnel(req, socket, head, control.route(socket), inner);
+  });
   inner.on('connect', (_req, socket) => refuse(socket, 403));
   server.listen(config.port, config.listen);
   await once(server, 'listening');

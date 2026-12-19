@@ -1,0 +1,23 @@
+{
+  "listen": "127.0.0.1",
+  "port": 7896,
+  "panel": { "remember": true },
+  "activeServer": "personal",
+  "servers": [
+    {
+      "id": "personal",
+      "name": "自有 SOCKS5 代理",
+      "upstream": { "url": "socks5://127.0.0.1:1080" }
+    },
+    {
+      "id": "gateway",
+      "name": "自有 HTTP 代理",
+      "upstream": { "url": "http://127.0.0.1:3128" }
+    },
+    {
+      "id": "direct",
+      "name": "服务器直连",
+      "upstream": null
+    }
+  ]
+}

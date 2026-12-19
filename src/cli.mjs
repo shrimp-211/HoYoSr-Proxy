@@ -28,6 +28,8 @@ async function main() {
   const { address, port } = proxy.address;
   console.log('HoYoSr-Proxy listening on http://' + (address.includes(':') ? '[' + address + ']' : address) +
     ':' + port + ' (' + (path ?? 'built-in defaults') + ')');
+  if (config.panel) console.log('Server panel: http://' +
+    (address.includes(':') ? '[' + address + ']' : address) + ':' + port + '/');
   const shutdown = () => proxy.close(3000);
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);

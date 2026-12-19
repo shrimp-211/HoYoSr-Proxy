@@ -1,0 +1,65 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f4f7f6">
+  <link rel="icon" href="data:,">
+  <title>HoYoSr · 服务器切换</title>
+  <link rel="stylesheet" href="/panel.css">
+  <script src="/panel.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true">
+        <rect width="36" height="36" rx="11" fill="#113b38"/>
+        <path d="M9 12h17l-4-4m5 16H10l4 4M9 12l4 4m14 8-4-4" fill="none" stroke="#91f8bc" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <strong>HoYoSr <span>Proxy</span></strong>
+      <button id="refresh" aria-label="刷新状态"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg></button>
+    </header>
+    <section id="login" hidden>
+      <h1>连接代理服务器</h1>
+      <p>请输入管理员为这台代理设置的面板令牌。</p>
+      <form id="auth">
+        <input type="password" id="token" placeholder="面板令牌" aria-label="面板令牌" autocomplete="current-password" required maxlength="256">
+        <button class="primary">连接</button>
+      </form>
+    </section>
+    <div id="dashboard" hidden>
+      <section class="hero">
+        <svg class="orbit" viewBox="0 0 230 200" aria-hidden="true">
+          <g fill="none" stroke="#8edcbc" stroke-width="1">
+            <ellipse cx="130" cy="100" rx="114" ry="32" transform="rotate(-42 130 100)"/>
+            <ellipse cx="130" cy="100" rx="114" ry="50" transform="rotate(-42 130 100)"/>
+            <circle cx="130" cy="100" r="74"/><circle cx="130" cy="100" r="55"/>
+          </g>
+          <g fill="#affdc9"><circle cx="130" cy="100" r="10"/><circle cx="92" cy="140" r="4"/><circle cx="186" cy="52" r="5"/></g>
+        </svg>
+        <div class="eyebrow"><i></i>当前服务器</div>
+        <h1 id="name"></h1>
+        <div id="route"></div>
+        <div class="address"><div><small>HTTP 代理地址</small><b id="address"></b></div>
+          <button id="copy">复制</button>
+        </div>
+      </section>
+      <div class="title"><h2>切换服务器</h2><span id="count"></span></div>
+      <div id="list"></div>
+      <p class="hint">切换会断开本设备已有的代理隧道。请在应用内重新连接。</p>
+      <dl>
+        <div><dt>设备 IP</dt><dd id="device"></dd></div>
+        <div><dt>活跃隧道</dt><dd id="connections"></dd></div>
+        <div><dt>记住选择</dt><dd id="remember"></dd></div>
+      </dl>
+    </div>
+    <div id="notice" role="status" aria-live="polite">正在连接…</div>
+    <dialog id="confirm">
+      <h2>切换到「<span id="next"></span>」？</h2>
+      <p>切换后本设备的现有隧道会断开，其他设备不受影响。</p>
+      <form method="dialog"><button value="cancel">取消</button><button value="yes" class="primary">确认切换</button></form>
+    </dialog>
+  </main>
+</body>
+</html>

@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 import { STATUS_CODES } from 'node:http';
+import { once } from 'node:events';
 import { connect } from 'node:net';
 import { TLSSocket } from 'node:tls';
 import { authority, dnsName } from './config.mjs';
 import { allowed, publicLookup } from './direct.mjs';
+import { via, through } from './upstream.mjs';
 
 export const session = Symbol('CONNECT authority');
 const established = 'HTTP/1.1 200 Connection Established\r\n\r\n';
 
 export function refuse(socket, code) {
   if (!socket.destroyed && !socket.writableEnded) {
-    socket.end('HTTP/1.1 ' + code + ' ' + STATUS_CODES[code] +
+    const challenge = code === 407 ? '\r\nProxy-Authenticate: Basic realm="HoYoSr-Proxy"' : '';
+    socket.end('HTTP/1.1 ' + code + ' ' + STATUS_CODES[code] + challenge +
       '\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
     socket.setTimeout(1000, () => socket.destroy());
   }
@@ -41,34 +44,41 @@ function terminate(client, head, origin, rule, inner, timeout) {
   });
 }
 
-function relay(client, head, destination, direct, timeout) {
-  const upstream = connect({
-    host: destination.host, port: destination.port,
-    lookup: direct ? publicLookup : undefined,
-  });
-  let ready = false;
+async function relay(client, head, destination, matched, config) {
+  const proxy = via(config, matched);
+  const controller = new AbortController();
+  const { signal } = controller;
+  let upstream;
   const timer = setTimeout(() => {
-    if (!ready) refuse(client, 504);
-    upstream.destroy();
-  }, timeout);
-  upstream.once('close', () => {
-    clearTimeout(timer);
-    if (ready && !client.destroyed) client.end();
+    refuse(client, 504);
+    controller.abort();
+  }, config.timeoutMs);
+  client.once('close', () => {
+    controller.abort();
+    upstream?.destroy();
   });
-  client.once('close', () => upstream.destroy());
-  upstream.on('error', err => {
-    if (ready) client.destroy();
-    else refuse(client, err.code === 'EPOLICY' ? 403 : 502);
-  });
-  upstream.once('connect', () => {
-    clearTimeout(timer);
-    if (client.destroyed || client.writableEnded) return upstream.destroy();
-    ready = true;
+  try {
+    if (proxy) upstream = await through(proxy, destination, matched, signal);
+    else {
+      upstream = connect({
+        host: destination.host, port: destination.port,
+        lookup: matched ? undefined : publicLookup, signal,
+      });
+      await once(upstream, 'connect', { signal });
+    }
+    if (signal.aborted || client.destroyed || client.writableEnded) return upstream.destroy();
+    upstream.once('close', () => { if (!client.destroyed) client.end(); });
+    upstream.on('error', () => client.destroy());
     client.write(established);
     if (head.length) upstream.write(head);
-    upstream.setTimeout(timeout, () => upstream.destroy());
+    upstream.setTimeout(config.timeoutMs, () => upstream.destroy());
     client.pipe(upstream).pipe(client);
-  });
+  } catch (err) {
+    upstream?.destroy();
+    if (!signal.aborted) refuse(client, err.code === 'EPOLICY' ? 403 : 502);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function tunnel(req, client, head, config, inner) {
@@ -87,10 +97,10 @@ export function tunnel(req, client, head, config, inner) {
   const rule = config.match(origin.host);
   if (!rule) {
     if (!allowed(config, origin)) return refuse(client, 403);
-    return relay(client, head, origin, true, config.timeoutMs);
+    return relay(client, head, origin, false, config);
   }
   if (rule.tls) return terminate(client, head, origin, rule, inner, config.timeoutMs);
   // Sending a TLS stream to a plaintext HTTP backend would never work.
   if (!rule.target.secure) return refuse(client, 502);
-  relay(client, head, rule.target, false, config.timeoutMs);
+  relay(client, head, rule.target, true, config);
 }

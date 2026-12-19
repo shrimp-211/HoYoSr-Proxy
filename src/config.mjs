@@ -81,28 +81,53 @@ function parseRule(input, directory) {
   return { domains, target, rewriteHosts, forwardCredentials, tls };
 }
 
-export function configure(input, directory = process.cwd()) {
-  fields(input, ['listen', 'port', 'unmatched', 'directPorts', 'timeoutMs',
-    'maxConnections', 'maxRewriteBytes', 'rules'], 'config');
-  const {
-    listen = '127.0.0.1', port = 7896, unmatched = 'direct', directPorts = [80, 443],
-    timeoutMs = 30000, maxConnections = 128, maxRewriteBytes = 1048576, rules = [],
-  } = input;
-  if (!['127.0.0.1', '::1'].includes(listen)) throw new Error('listen must be 127.0.0.1 or ::1');
-  if (!['direct', 'deny'].includes(unmatched)) throw new Error('unmatched must be direct or deny');
-  integer(port, 0, 65535, 'port');
-  integer(timeoutMs, 1000, 600000, 'timeoutMs');
-  integer(maxConnections, 1, 2048, 'maxConnections');
-  integer(maxRewriteBytes, 0, 8388608, 'maxRewriteBytes');
-  const ports = new Set(list(directPorts, 'directPorts', p => integer(p, 1, 65535, 'directPort')));
+function privateIP(ip) {
+  return isIP(ip) === 4 && /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)/.test(ip);
+}
+
+function secret(name, token = false) {
+  if (typeof name !== 'string' || !/^[A-Z_][A-Z0-9_]*$/.test(name)) throw new Error('Invalid secret environment variable name');
+  const value = process.env[name] || '';
+  if (token ? !/^[!-~]{16,256}$/.test(value) : !/^[!-9;-~]{1,255}:[ -~]{1,255}$/.test(value)) {
+    throw new Error('Set ' + name + (token ? ' to a 16–256 character token' : ' to username:password'));
+  }
+  return value;
+}
+
+function parseUpstream(input, directory, checkSelf) {
+  if (input == null) return;
+  fields(input, ['url', 'authEnv', 'caFile', 'scope'], 'upstream');
+  const match = typeof input.url === 'string' && /^(https?|socks5):\/\/([^/?#]+)\/?$/.exec(input.url);
+  if (!match) throw new Error('upstream.url must be an HTTP, HTTPS or SOCKS5 origin');
+  const protocol = match[1];
+  const { host, port } = authority(match[2], { http: 80, https: 443, socks5: 1080 }[protocol]);
+  checkSelf(host, port);
+  const scope = input.scope ?? 'all';
+  if (!['all', 'matched', 'unmatched'].includes(scope)) throw new Error('Invalid upstream scope');
+  const auth = input.authEnv === undefined ? undefined : secret(input.authEnv);
+  let ca;
+  if (input.caFile !== undefined) {
+    if (protocol !== 'https') throw new Error('Upstream caFile requires HTTPS');
+    ca = readFileSync(resolve(directory, input.caFile));
+    new X509Certificate(ca);
+  }
+  return { protocol, host, port, scope, auth, ca };
+}
+
+function buildRoute(input, rules, directory, checkSelf, defaultUpstream) {
+  fields(input, ['id', 'name', 'target', 'upstream'], 'server');
+  const { id, name = id, upstream = defaultUpstream } = input;
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,48}$/.test(id)) throw new Error('Invalid server id');
+  if (typeof name !== 'string' || !name.trim() || name.length > 80) throw new Error('Invalid server name');
+  if (input.target !== undefined && !rules.some(r => r?.target === '@server')) {
+    throw new Error('Server target requires a rule with target "@server"');
+  }
   const byDomain = new Map();
   const targets = new Set();
-  for (const rule of list(rules, 'rules', r => parseRule(r, directory))) {
-    const { host, port: upstreamPort } = rule.target;
-    if (['localhost', '127.0.0.1', '::1'].includes(host) && port === upstreamPort) {
-      throw new Error('Target points back to the proxy');
-    }
-    targets.add(host);
+  for (const item of rules) {
+    const rule = parseRule(item?.target === '@server' ? { ...item, target: input.target } : item, directory);
+    checkSelf(rule.target.host, rule.target.port);
+    targets.add(rule.target.host);
     for (const domain of rule.domains) {
       if (byDomain.has(domain)) throw new Error('Duplicate domain: ' + domain);
       byDomain.set(domain, rule);
@@ -117,9 +142,62 @@ export function configure(input, directory = process.cwd()) {
       name = name.slice(dot + 1);
     }
   }
-  return { listen, port, unmatched, ports, timeoutMs, maxConnections, maxRewriteBytes, match };
+  return { id, name, match, upstream: parseUpstream(upstream, directory, checkSelf) };
+}
+
+export function configure(input, directory = process.cwd()) {
+  fields(input, ['listen', 'port', 'unmatched', 'directPorts', 'timeoutMs',
+    'maxConnections', 'maxRewriteBytes', 'rules', 'servers', 'activeServer', 'upstream',
+    'allowedClients', 'panel', 'proxyAuthEnv'], 'config');
+  const {
+    listen = '127.0.0.1', port = 7896, unmatched = 'direct', directPorts = [80, 443],
+    timeoutMs = 30000, maxConnections = 128, maxRewriteBytes = 1048576, rules = [],
+  } = input;
+  const local = ['127.0.0.1', '::1'].includes(listen);
+  if (!local && !privateIP(listen)) throw new Error('Bind to loopback or one private LAN/VPN IPv4 address');
+  const clients = new Set(list(input.allowedClients ?? [], 'allowedClients', ip => {
+    if (!privateIP(ip)) throw new Error('Use individual private client IPv4 addresses');
+    return ip;
+  }));
+  if (!local && !clients.size) throw new Error('Non-loopback listeners require allowedClients');
+  const auth = input.proxyAuthEnv === undefined ? null : secret(input.proxyAuthEnv);
+  const proxyAuth = auth && 'Basic ' + Buffer.from(auth).toString('base64');
+  let panel;
+  if (input.panel !== undefined) {
+    fields(input.panel, ['tokenEnv', 'remember'], 'panel');
+    const { tokenEnv, remember = false } = input.panel;
+    if (typeof remember !== 'boolean') throw new Error('panel.remember must be boolean');
+    if (!local && !tokenEnv) throw new Error('Set panel.tokenEnv for LAN/VPN access');
+    panel = { token: tokenEnv === undefined ? null : secret(tokenEnv, true), remember };
+  }
+  if (!['direct', 'deny'].includes(unmatched)) throw new Error('unmatched must be direct or deny');
+  integer(port, 0, 65535, 'port');
+  integer(timeoutMs, 1000, 600000, 'timeoutMs');
+  integer(maxConnections, 1, 2048, 'maxConnections');
+  integer(maxRewriteBytes, 0, 8388608, 'maxRewriteBytes');
+  const ports = new Set(list(directPorts, 'directPorts', p => integer(p, 1, 65535, 'directPort')));
+  const checkSelf = (host, targetPort) => {
+    if (['localhost', '127.0.0.1', '::1', listen].includes(host) && port === targetPort) {
+      throw new Error('Target points back to the proxy');
+    }
+  };
+  if (!Array.isArray(rules)) throw new Error('rules must be an array');
+  const servers = new Map();
+  const entries = input.servers === undefined ? [{ id: 'default', name: '默认线路' }] : input.servers;
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > 64) throw new Error('Expected 1–64 servers');
+  for (const entry of entries) {
+    const route = buildRoute(entry, rules, directory, checkSelf, input.upstream);
+    if (servers.has(route.id)) throw new Error('Duplicate server id');
+    servers.set(route.id, route);
+  }
+  const activeServer = input.activeServer ?? entries[0].id;
+  if (!servers.has(activeServer)) throw new Error('Invalid activeServer');
+  return { listen, port, unmatched, ports, timeoutMs, maxConnections, maxRewriteBytes,
+    servers, activeServer, panel, proxyAuth, clients, local, ...servers.get(activeServer) };
 }
 
 export function loadConfig(path) {
-  return configure(JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')), dirname(resolve(path)));
+  const config = configure(JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')), dirname(resolve(path)));
+  if (config.panel?.remember) config.statePath = resolve(path) + '.state.json';
+  return config;
 }

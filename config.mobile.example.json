@@ -1,0 +1,26 @@
+{
+  "listen": "192.168.1.10",
+  "port": 7896,
+  "allowedClients": ["192.168.1.20"],
+  "panel": { "tokenEnv": "HOYOSR_PANEL_TOKEN", "remember": true },
+  "activeServer": "home",
+  "servers": [
+    {
+      "id": "home",
+      "name": "家庭服务器",
+      "target": "http://127.0.0.1:21000"
+    },
+    {
+      "id": "custom",
+      "name": "自建服务器",
+      "target": "https://backend.example.com",
+      "upstream": {
+        "url": "socks5://127.0.0.1:1080",
+        "scope": "matched"
+      }
+    }
+  ],
+  "rules": [
+    { "domains": ["game.test"], "target": "@server" }
+  ]
+}

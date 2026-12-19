@@ -11,3 +11,4 @@ certs/
 *.pfx
 *.log
 .DS_Store
+*.state.json*
