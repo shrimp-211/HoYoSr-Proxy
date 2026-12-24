@@ -1,8 +1,8 @@
 {
-  "name": "hoyosr-proxy",
-  "version": "1.1.0",
+  "name": "hoyo-proxy",
+  "version": "2.0.0",
   "private": true,
-  "description": "HTTP and HTTPS proxy with per-device server switching, a mobile panel and HTTP(S) / SOCKS5 upstreams",
+  "description": "HTTP and HTTPS proxy with built-in MITM CA, miHoYo patch-proxy behaviour, server.json discovery and Open Shen config generators",
   "license": "MPL-2.0",
   "type": "module",
   "engines": {
@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "node src/cli.mjs",
-    "check": "node src/cli.mjs --config config.example.json --check && node src/cli.mjs -c config.switch.example.json --check && node src/cli.mjs -c config.upstream.example.json --check",
+    "check": "node src/cli.mjs --config config.example.json --check && node src/cli.mjs -c config.switch.example.json --check && node src/cli.mjs -c config.upstream.example.json --check && node src/cli.mjs -c config.patch.example.json --check",
     "test": "node --test --test-timeout=12000 \"test/*.test.mjs\"",
     "demo": "node examples/demo.mjs"
   }

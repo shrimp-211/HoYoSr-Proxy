@@ -8,6 +8,9 @@ import { authority } from './config.mjs';
 import { allowed, publicLookup } from './direct.mjs';
 import { endToEnd, noTransform, respond } from './response.mjs';
 import { refuse, session, tunnel } from './tunnel.mjs';
+import { createAuthority } from './x509.mjs';
+import { isGatewayPath } from './patch.mjs';
+import { preparePatchServer, servePatchServer } from './patch-server.mjs';
 
 function fail(res, code) {
   if (res.destroyed || res.writableEnded) return;
@@ -39,7 +42,7 @@ function route(req, config) {
   return { rule, target, path };
 }
 
-function forward(req, res, config, agents) {
+function forward(req, res, config, agents, state) {
   let result;
   try {
     result = route(req, config);
@@ -55,7 +58,10 @@ function forward(req, res, config, agents) {
     delete headers.cookie;
   }
   const limit = noTransform(req.headers) ? 0 : config.maxRewriteBytes;
-  if (rule?.rewriteHosts.size && limit) headers['accept-encoding'] = 'identity';
+  const capturePending = Boolean(rule?.ec2bFile) && !state.ec2bDone && isGatewayPath(path);
+  if ((limit && rule && (rule.rewriteHosts.size || rule.rsaKey)) || capturePending) {
+    headers['accept-encoding'] = 'identity';
+  }
   const transport = target.secure ? https : http;
   const options = {
     hostname: target.host, port: target.port, path, headers, method: req.method,
@@ -96,7 +102,8 @@ function forward(req, res, config, agents) {
     clearTimeout(timer);
     incoming = upstream;
     upstream.on('error', () => fail(res, 502));
-    respond(upstream, res, req.method, rule, limit).catch(() => {
+    const capture = capturePending ? { file: rule.ec2bFile, state } : null;
+    respond(upstream, res, req, rule, limit, capture).catch(() => {
       upstream.destroy();
       fail(res, 502);
     });
@@ -119,6 +126,9 @@ function forward(req, res, config, agents) {
 
 export async function start(config) {
   const { maxConnections, timeoutMs } = config;
+  preparePatchServer(config);
+  if (config.usesCa) config.authority = createAuthority(config.ca);
+  const state = { ec2bDone: false };
   const control = controls(config);
   const agentOptions = {
     keepAlive: true, maxTotalSockets: maxConnections, maxFreeSockets: 8, timeout: timeoutMs,
@@ -133,17 +143,19 @@ export async function start(config) {
   let stopping = false;
   const handler = (req, res) => {
     if (stopping || active >= maxConnections) return fail(res, 503);
+    const routed = control.route(req.socket);
     if (!req.socket[session]) {
       if (!control.permits(req.socket.remoteAddress)) return fail(res, 403);
+      if (servePatchServer(req, res, routed)) return;
       if (control.handle(req, res)) return;
       if (!authorized(req, config)) {
-        res.setHeader('Proxy-Authenticate', 'Basic realm="HoYoSr-Proxy"');
+        res.setHeader('Proxy-Authenticate', 'Basic realm="HoYo-Proxy"');
         return fail(res, 407);
       }
     }
     active++;
     res.once('close', () => active--);
-    forward(req, res, control.route(req.socket), agents);
+    forward(req, res, routed, agents, state);
   };
   const options = {
     headersTimeout: Math.min(timeoutMs, 15000), requestTimeout: timeoutMs,

@@ -6,7 +6,7 @@ export function demo(port) {
     req.resume();
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({
-      service: port === 21000 ? 'HoYoSr-Proxy demo' : 'HoYoSr-Proxy preview',
+      service: port === 21000 ? 'HoYo-Proxy demo' : 'HoYo-Proxy preview',
       method: req.method,
       path: req.url,
       link: 'https://web.game.test/news',

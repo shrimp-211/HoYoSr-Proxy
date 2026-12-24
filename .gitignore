@@ -12,3 +12,5 @@ certs/
 *.log
 .DS_Store
 *.state.json*
+patch/
+open-shen.toml

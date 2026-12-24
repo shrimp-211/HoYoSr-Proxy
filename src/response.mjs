@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { pipeline } from 'node:stream/promises';
+import { extractEc2b, patchRsaInBody, writeEc2bFile } from './patch.mjs';
+
+const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
 
 const hop = [
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
@@ -39,7 +42,7 @@ function canRewrite(headers, limit) {
     Number(headers['content-length'] || 0) <= limit;
 }
 
-export async function respond(upstream, response, method, rule, limit) {
+export async function respond(upstream, response, request, rule, limit, capture) {
   const headers = endToEnd(upstream.headers);
   const status = upstream.statusCode;
   if (rule && !rule.forwardCredentials) {
@@ -51,13 +54,23 @@ export async function respond(upstream, response, method, rule, limit) {
     const origin = /^https?:\/\/[^/?#\s]+/i.exec(headers.location)?.[0];
     if (origin) headers.location = rewrite(origin, rule, 16384) + headers.location.slice(origin.length);
   }
-  if (!rule?.rewriteHosts.size || !limit || method === 'HEAD' ||
-      [204, 205, 206, 304].includes(status) || !canRewrite(headers, limit)) {
+
+  const rsaKey = rule?.rsaKey || null;
+  const doRewrite = Boolean(rule?.rewriteHosts.size) && limit > 0;
+  const doRsa = Boolean(rsaKey) && limit > 0;
+  const statusAllowsBody = request.method !== 'HEAD' && ![204, 205, 206, 304].includes(status);
+  const textGate = (doRewrite || doRsa) && statusAllowsBody && canRewrite(headers, limit);
+  const capturePending = Boolean(capture) && statusAllowsBody &&
+    !headers['content-range'] &&
+    (!headers['content-encoding'] || headers['content-encoding'].toLowerCase() === 'identity') &&
+    Number(headers['content-length'] || 0) <= MAX_CAPTURE_BYTES;
+  if (!textGate && !capturePending) {
     response.writeHead(status, headers);
     await pipeline(upstream, response);
     return;
   }
 
+  const cap = Math.max(textGate ? limit : 0, capturePending ? MAX_CAPTURE_BYTES : 0);
   let size = 0;
   const chunks = [];
   const iterator = upstream[Symbol.asyncIterator]();
@@ -66,7 +79,7 @@ export async function respond(upstream, response, method, rule, limit) {
     if (done) break;
     chunks.push(value);
     size += value.length;
-    if (size > limit) {
+    if (size > cap) {
       // Unknown-length response exceeded the cap. Replay the prefix and stream
       // the rest from the very same iterator, without truncating any bytes.
       response.writeHead(status, headers);
@@ -80,13 +93,26 @@ export async function respond(upstream, response, method, rule, limit) {
   }
 
   // Latin-1 is a reversible byte mapping. Only ASCII URL components change.
-  const raw = Buffer.concat(chunks, size).toString('latin1');
-  const result = rewrite(raw, rule, limit);
-  if (result !== raw) {
+  const bytes = Buffer.concat(chunks, size);
+  const original = bytes.toString('latin1');
+  let result = original;
+  if (capturePending && !capture.state.done) {
+    const blob = extractEc2b(bytes);
+    if (blob && writeEc2bFile(capture.file, blob)) capture.state.done = true;
+  }
+  if (textGate && size <= limit) {
+    const contentType = headers['content-type'] || '';
+    if (doRsa) result = patchRsaInBody(result, contentType, rsaKey);
+    if (doRewrite) result = rewrite(result, rule, limit);
+  }
+  let payload = bytes;
+  if (result !== original) {
     for (const key of ['etag', 'digest', 'content-digest', 'repr-digest', 'content-md5',
       'last-modified', 'accept-ranges']) delete headers[key];
-    headers['content-length'] = Buffer.byteLength(result, 'latin1');
+    payload = Buffer.from(result, 'latin1');
+    headers['content-length'] = payload.length;
+    delete headers['content-encoding'];
   }
   response.writeHead(status, headers);
-  response.end(result, 'latin1');
+  response.end(payload);
 }

@@ -22,9 +22,9 @@ export async function listen(t, server) {
   return server.address().port;
 }
 
-export async function proxy(t, target, options = {}, extra = {}) {
+export async function proxy(t, target, options = {}, extra = {}, directory) {
   const rules = target ? [{ domains: ['game.test'], target, ...options }] : [];
-  const server = await start(configure({ rules, port: 0, timeoutMs: 3000, ...extra }));
+  const server = await start(configure({ rules, port: 0, timeoutMs: 3000, ...extra }, directory));
   t.after(() => server.close());
   return server;
 }

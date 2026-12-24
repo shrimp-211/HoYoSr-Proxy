@@ -4,6 +4,12 @@ import { isIP } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { X509Certificate } from 'node:crypto';
 import { createSecureContext } from 'node:tls';
+import { DEFAULT_RSA_KEY, DEFAULT_REDIRECT_DOMAINS, DEFAULT_WEB_HOSTS } from './patch.mjs';
+import {
+  SOCIAL_KEYS, isRsa2048Pem, isRsaKeyValue, normalizeOrigin, publicKeyPemFrom, webLink,
+} from './openshen.mjs';
+
+const PATCH_PROXY = Symbol('patchProxy rule');
 
 function fields(value, keys, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -50,8 +56,136 @@ function list(value, label, parse) {
   return value.map(parse);
 }
 
+function hostSet(value, label, fallback) {
+  if (value === undefined) return new Set(fallback ?? []);
+  if (typeof value === 'string') {
+    return new Set(value.split(/[,\r\n]+/).map(item => item.trim()).filter(Boolean).map(dnsName));
+  }
+  return new Set(list(value, label, dnsName));
+}
+
+function parsePatch(input, directory, defaults, label) {
+  if (input === undefined) return { rsaKey: null, rewriteHosts: new Set(), ec2bFile: null };
+  fields(input, ['rsaPatch', 'rsaKey', 'webRedirect', 'webHosts', 'ec2bFile'], label);
+  const { rsaPatch, rsaKey, webRedirect, webHosts, ec2bFile } = input;
+  if (rsaPatch !== undefined && typeof rsaPatch !== 'boolean') throw new Error(label + '.rsaPatch must be boolean');
+  if (rsaKey !== undefined && (typeof rsaKey !== 'string' || !rsaKey.trim())) {
+    throw new Error(label + '.rsaKey must be a non-empty string');
+  }
+  const rsaEnabled = rsaPatch !== undefined ? rsaPatch
+    : (rsaKey !== undefined ? true : (defaults.rsaPatch ?? false));
+  if (!rsaEnabled && rsaKey !== undefined) throw new Error(label + ': rsaPatch false conflicts with rsaKey');
+  const rsaKeyResolved = rsaEnabled ? (rsaKey ?? defaults.rsaKey ?? DEFAULT_RSA_KEY) : null;
+
+  if (webRedirect !== undefined && typeof webRedirect !== 'boolean') {
+    throw new Error(label + '.webRedirect must be boolean');
+  }
+  const redirect = webRedirect !== undefined ? webRedirect
+    : (webHosts !== undefined ? true : (defaults.webRedirect ?? false));
+  if (!redirect && webHosts !== undefined) throw new Error(label + ': webRedirect false conflicts with webHosts');
+  const rewriteHosts = redirect
+    ? hostSet(webHosts, label + '.webHosts', defaults.webHosts ?? DEFAULT_WEB_HOSTS)
+    : new Set();
+
+  let ec2b = null;
+  if (ec2bFile !== undefined) {
+    if (typeof ec2bFile !== 'string' || !ec2bFile.trim()) {
+      throw new Error(label + '.ec2bFile must be a non-empty path');
+    }
+    ec2b = resolve(directory, ec2bFile);
+  }
+  return { rsaKey: rsaKeyResolved, rewriteHosts, ec2bFile: ec2b };
+}
+
+function parseAuthority(input, directory) {
+  const ca = input ?? {};
+  fields(ca, ['certFile', 'keyFile', 'commonName', 'organization'], 'ca');
+  for (const key of ['certFile', 'keyFile']) {
+    if (ca[key] !== undefined && (typeof ca[key] !== 'string' || !ca[key].trim())) {
+      throw new Error('ca.' + key + ' must be a non-empty path');
+    }
+  }
+  const commonName = ca.commonName ?? 'HoYo-Proxy CA';
+  const organization = ca.organization ?? 'HoYo-Proxy';
+  if (typeof commonName !== 'string' || !commonName.trim() || commonName.length > 64) {
+    throw new Error('ca.commonName must be a non-empty string up to 64 characters');
+  }
+  if (typeof organization !== 'string' || organization.length > 64) {
+    throw new Error('ca.organization must be a string up to 64 characters');
+  }
+  return {
+    certFile: resolve(directory, ca.certFile ?? 'patch/hoyo-ca.pem'),
+    keyFile: resolve(directory, ca.keyFile ?? 'patch/hoyo-ca-key.pem'),
+    commonName, organization,
+  };
+}
+
+function parsePatchServer(input, directory, hasPatchProxy) {
+  fields(input, ['sdkServer', 'dispatchServer', 'dispatchKey', 'dispatchKeyFile', 'sdkKey', 'socials'], 'patchServer');
+  const origin = (value, label) => {
+    if (value === '@target') {
+      if (!hasPatchProxy) throw new Error('patchServer.' + label + ' "@target" requires patchProxy');
+      return '@target';
+    }
+    if (typeof value !== 'string') throw new Error('patchServer.' + label + ' must be an origin or "@target"');
+    try {
+      return normalizeOrigin(value);
+    } catch (err) {
+      throw new Error('patchServer.' + label + ': ' + err.message);
+    }
+  };
+  const sdkServer = origin(input.sdkServer ?? '@target', 'sdkServer');
+  const dispatchServer = origin(input.dispatchServer ?? '@target', 'dispatchServer');
+  let sdkKey = null;
+  if (input.sdkKey !== undefined) {
+    if (!isRsaKeyValue(input.sdkKey)) throw new Error('patchServer.sdkKey must be an <RSAKeyValue> XML key');
+    sdkKey = input.sdkKey;
+  }
+  if (input.dispatchKey !== undefined && input.dispatchKeyFile !== undefined) {
+    throw new Error('Set only one of patchServer.dispatchKey and patchServer.dispatchKeyFile');
+  }
+  let dispatchKeyPem = null;
+  let dispatchKeyFile;
+  if (input.dispatchKey !== undefined) {
+    if (typeof input.dispatchKey !== 'string' || !isRsa2048Pem(input.dispatchKey)) {
+      throw new Error('patchServer.dispatchKey must be an RSA-2048 SPKI PEM public key');
+    }
+    dispatchKeyPem = input.dispatchKey.trim() + '\n';
+  } else if (input.dispatchKeyFile !== undefined) {
+    if (typeof input.dispatchKeyFile !== 'string' || !input.dispatchKeyFile.trim()) {
+      throw new Error('patchServer.dispatchKeyFile must be a non-empty path');
+    }
+    dispatchKeyFile = resolve(directory, input.dispatchKeyFile);
+    let pem;
+    try {
+      pem = publicKeyPemFrom(readFileSync(dispatchKeyFile, 'utf8'));
+    } catch (err) {
+      throw new Error('patchServer.dispatchKeyFile: ' + err.message);
+    }
+    if (!isRsa2048Pem(pem)) throw new Error('patchServer.dispatchKeyFile must hold an RSA-2048 key');
+    dispatchKeyPem = pem;
+  } else {
+    dispatchKeyFile = resolve(directory, 'patch/dispatch-key.pem');
+  }
+  const socials = {};
+  if (input.socials !== undefined) {
+    if (!input.socials || typeof input.socials !== 'object' || Array.isArray(input.socials)) {
+      throw new Error('patchServer.socials must be an object');
+    }
+    for (const [key, value] of Object.entries(input.socials)) {
+      if (!SOCIAL_KEYS.includes(key)) throw new Error('Unknown social network: ' + key);
+      if (typeof value !== 'string') throw new Error('patchServer.socials.' + key + ' must be a string');
+      if (value === '') continue;
+      const link = webLink(value);
+      if (!link) throw new Error('patchServer.socials.' + key + ' must be an http(s) link without user info');
+      socials[key] = link;
+    }
+  }
+  return { sdkServer, dispatchServer, sdkKey, dispatchKeyPem, dispatchKeyFile, socials };
+}
+
 function parseRule(input, directory) {
-  fields(input, ['domains', 'target', 'rewriteHosts', 'forwardCredentials', 'tls', 'caFile'], 'rule');
+  fields(input, ['domains', 'target', 'rewriteHosts', 'forwardCredentials', 'tls', 'caFile', 'mitm', 'patch'], 'rule');
   const domains = list(input.domains, 'domains', dnsName);
   if (!domains.length) throw new Error('Rule needs at least one domain');
   const parts = typeof input.target === 'string' && /^(https?):\/\/([^/?#]+)\/?$/.exec(input.target);
@@ -59,9 +193,16 @@ function parseRule(input, directory) {
   const { host, port } = authority(parts[2], parts[1] === 'https' ? 443 : 80);
   const url = new URL(input.target);
   const target = { host, port, origin: url.origin, authority: url.host, secure: parts[1] === 'https' };
-  const rewriteHosts = new Set(list(input.rewriteHosts ?? [], 'rewriteHosts', dnsName));
   const forwardCredentials = input.forwardCredentials ?? false;
   if (typeof forwardCredentials !== 'boolean') throw new Error('forwardCredentials must be boolean');
+  const mitm = input.mitm ?? false;
+  if (typeof mitm !== 'boolean') throw new Error('mitm must be boolean');
+  if (mitm && input.tls !== undefined) throw new Error('A rule cannot set both mitm and tls');
+  const patch = parsePatch(input.patch, directory, {}, 'rule.patch');
+  const rewriteHosts = new Set([
+    ...list(input.rewriteHosts ?? [], 'rewriteHosts', dnsName),
+    ...patch.rewriteHosts,
+  ]);
   const read = file => readFileSync(resolve(directory, file));
   if (input.caFile !== undefined) {
     if (!target.secure) throw new Error('caFile requires an HTTPS target');
@@ -78,7 +219,10 @@ function parseRule(input, directory) {
       context: createSecureContext({ cert, key, minVersion: 'TLSv1.2' }),
     };
   }
-  return { domains, target, rewriteHosts, forwardCredentials, tls };
+  return {
+    domains, target, rewriteHosts, forwardCredentials, tls, mitm,
+    rsaKey: patch.rsaKey, ec2bFile: patch.ec2bFile,
+  };
 }
 
 function privateIP(ip) {
@@ -114,20 +258,25 @@ function parseUpstream(input, directory, checkSelf) {
   return { protocol, host, port, scope, auth, ca };
 }
 
-function buildRoute(input, rules, directory, checkSelf, defaultUpstream) {
+function buildRoute(input, rules, directory, checkSelf, defaultUpstream, patchRule) {
   fields(input, ['id', 'name', 'target', 'upstream'], 'server');
   const { id, name = id, upstream = defaultUpstream } = input;
   if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,48}$/.test(id)) throw new Error('Invalid server id');
   if (typeof name !== 'string' || !name.trim() || name.length > 80) throw new Error('Invalid server name');
-  if (input.target !== undefined && !rules.some(r => r?.target === '@server')) {
+  const allRules = patchRule ? [...rules, patchRule] : rules;
+  if (input.target !== undefined && !allRules.some(r => r?.target === '@server')) {
     throw new Error('Server target requires a rule with target "@server"');
   }
   const byDomain = new Map();
   const targets = new Set();
-  for (const item of rules) {
+  let mitm = false;
+  let patchTarget;
+  for (const item of allRules) {
     const rule = parseRule(item?.target === '@server' ? { ...item, target: input.target } : item, directory);
     checkSelf(rule.target.host, rule.target.port);
     targets.add(rule.target.host);
+    if (rule.mitm) mitm = true;
+    if (item?.[PATCH_PROXY]) patchTarget = rule.target;
     for (const domain of rule.domains) {
       if (byDomain.has(domain)) throw new Error('Duplicate domain: ' + domain);
       byDomain.set(domain, rule);
@@ -142,17 +291,24 @@ function buildRoute(input, rules, directory, checkSelf, defaultUpstream) {
       name = name.slice(dot + 1);
     }
   }
-  return { id, name, match, upstream: parseUpstream(upstream, directory, checkSelf) };
+  return {
+    id, name, match, mitm, patchTarget,
+    upstream: parseUpstream(upstream, directory, checkSelf),
+  };
 }
 
 export function configure(input, directory = process.cwd()) {
   fields(input, ['listen', 'port', 'unmatched', 'directPorts', 'timeoutMs',
     'maxConnections', 'maxRewriteBytes', 'rules', 'servers', 'activeServer', 'upstream',
-    'allowedClients', 'panel', 'proxyAuthEnv'], 'config');
+    'allowedClients', 'panel', 'proxyAuthEnv', 'ca', 'patchProxy', 'patchServer'], 'config');
   const {
     listen = '127.0.0.1', port = 7896, unmatched = 'direct', directPorts = [80, 443],
-    timeoutMs = 30000, maxConnections = 128, maxRewriteBytes = 1048576, rules = [],
+    timeoutMs = 30000, maxConnections = 128, rules = [],
   } = input;
+  const ca = parseAuthority(input.ca, directory);
+  if (!Array.isArray(rules)) throw new Error('rules must be an array');
+  const maxRewriteBytes = input.maxRewriteBytes ??
+    (input.patchProxy !== undefined || rules.some(r => r?.patch !== undefined) ? 8388608 : 1048576);
   const local = ['127.0.0.1', '::1'].includes(listen);
   if (!local && !privateIP(listen)) throw new Error('Bind to loopback or one private LAN/VPN IPv4 address');
   const clients = new Set(list(input.allowedClients ?? [], 'allowedClients', ip => {
@@ -181,19 +337,43 @@ export function configure(input, directory = process.cwd()) {
       throw new Error('Target points back to the proxy');
     }
   };
-  if (!Array.isArray(rules)) throw new Error('rules must be an array');
+  let patchRule;
+  let patchProxy;
+  if (input.patchProxy !== undefined) {
+    const proxy = input.patchProxy;
+    fields(proxy, ['target', 'domains', 'rsaPatch', 'rsaKey', 'webRedirect', 'webHosts',
+      'ec2bFile', 'forwardCredentials'], 'patchProxy');
+    const domains = list(proxy.domains ?? DEFAULT_REDIRECT_DOMAINS, 'patchProxy.domains', dnsName);
+    if (!domains.length) throw new Error('patchProxy needs at least one domain');
+    const forwardCredentials = proxy.forwardCredentials ?? true;
+    if (typeof forwardCredentials !== 'boolean') throw new Error('patchProxy.forwardCredentials must be boolean');
+    patchRule = {
+      domains, target: proxy.target, mitm: true, forwardCredentials,
+      patch: {
+        rsaPatch: proxy.rsaPatch ?? true, rsaKey: proxy.rsaKey,
+        webRedirect: proxy.webRedirect ?? true, webHosts: proxy.webHosts,
+        ec2bFile: proxy.ec2bFile,
+      },
+      [PATCH_PROXY]: true,
+    };
+    patchProxy = { target: proxy.target, domains };
+  }
+  const patchServer = input.patchServer === undefined ? undefined
+    : parsePatchServer(input.patchServer, directory, patchProxy !== undefined);
   const servers = new Map();
   const entries = input.servers === undefined ? [{ id: 'default', name: '默认线路' }] : input.servers;
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > 64) throw new Error('Expected 1–64 servers');
   for (const entry of entries) {
-    const route = buildRoute(entry, rules, directory, checkSelf, input.upstream);
+    const route = buildRoute(entry, rules, directory, checkSelf, input.upstream, patchRule);
     if (servers.has(route.id)) throw new Error('Duplicate server id');
     servers.set(route.id, route);
   }
   const activeServer = input.activeServer ?? entries[0].id;
   if (!servers.has(activeServer)) throw new Error('Invalid activeServer');
+  const usesCa = [...servers.values()].some(route => route.mitm);
   return { listen, port, unmatched, ports, timeoutMs, maxConnections, maxRewriteBytes,
-    servers, activeServer, panel, proxyAuth, clients, local, ...servers.get(activeServer) };
+    servers, activeServer, panel, proxyAuth, clients, local, ca, patchProxy, patchServer, usesCa,
+    ...servers.get(activeServer) };
 }
 
 export function loadConfig(path) {

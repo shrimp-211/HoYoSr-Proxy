@@ -1,8 +1,11 @@
-HoYoSr-Proxy is an independent implementation. Its routing model was inspired by
-Mar7thDev/CyreneLauncher (pkg/patch-proxy).
+HoYo-Proxy (formerly HoYoSr-Proxy) is an independent implementation. Its routing model,
+built-in CA handling, RSA key / URL response patching and Ec2b capture follow the behaviour of
+Mar7thDev/CyreneLauncher (pkg/patch-proxy). Its server.json, client patch config.toml and
+open-shen.toml handling follows the documented behaviour of Open-Shen/ys-compass (AGPL-3.0);
+no ys-compass source code is copied.
 https://github.com/Mar7thDev/CyreneLauncher/tree/main/pkg/patch-proxy
 
-The following notice belongs to that reference project. HoYoSr-Proxy's own
+The following notice belongs to the CyreneLauncher reference project. HoYo-Proxy's own
 source files are distributed under MPL-2.0 (see LICENSE).
 
 MIT License

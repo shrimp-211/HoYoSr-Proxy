@@ -1,0 +1,13 @@
+{
+  "listen": "127.0.0.1",
+  "port": 7896,
+  "unmatched": "deny",
+  "patchProxy": {
+    "target": "https://server.example",
+    "ec2bFile": "patch/ec2b.bin"
+  },
+  "patchServer": {
+    "sdkServer": "@target",
+    "dispatchServer": "@target"
+  }
+}

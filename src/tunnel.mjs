@@ -12,20 +12,20 @@ const established = 'HTTP/1.1 200 Connection Established\r\n\r\n';
 
 export function refuse(socket, code) {
   if (!socket.destroyed && !socket.writableEnded) {
-    const challenge = code === 407 ? '\r\nProxy-Authenticate: Basic realm="HoYoSr-Proxy"' : '';
+    const challenge = code === 407 ? '\r\nProxy-Authenticate: Basic realm="HoYo-Proxy"' : '';
     socket.end('HTTP/1.1 ' + code + ' ' + STATUS_CODES[code] + challenge +
       '\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
     socket.setTimeout(1000, () => socket.destroy());
   }
 }
 
-function terminate(client, head, origin, rule, inner, timeout) {
-  if (!rule.tls.certificate.checkHost(origin.host, { subject: 'never' })) return refuse(client, 403);
+function terminate(client, head, origin, rule, inner, timeout, autoContext) {
+  if (!autoContext && !rule.tls.certificate.checkHost(origin.host, { subject: 'never' })) return refuse(client, 403);
   client.write(established);
   if (head.length) client.unshift(head);
   const stream = new TLSSocket(client, {
     isServer: true,
-    secureContext: rule.tls.context,
+    secureContext: autoContext || rule.tls.context,
     ALPNProtocols: ['http/1.1'],
   });
   const deadline = setTimeout(() => stream.destroy(), timeout);
@@ -100,6 +100,16 @@ export function tunnel(req, client, head, config, inner) {
     return relay(client, head, origin, false, config);
   }
   if (rule.tls) return terminate(client, head, origin, rule, inner, config.timeoutMs);
+  if (rule.mitm) {
+    if (!config.authority) return refuse(client, 502);
+    let context;
+    try {
+      context = config.authority.contextFor(origin.host);
+    } catch {
+      return refuse(client, 502);
+    }
+    return terminate(client, head, origin, rule, inner, config.timeoutMs, context);
+  }
   // Sending a TLS stream to a plaintext HTTP backend would never work.
   if (!rule.target.secure) return refuse(client, 502);
   relay(client, head, rule.target, true, config);
