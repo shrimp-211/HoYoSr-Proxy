@@ -52,13 +52,27 @@ function send(req, res, status, body, type, extra = {}) {
   res.end(req.method === 'HEAD' ? undefined : payload);
 }
 
+// Whether a request is for the patch client (Open Shen client patch) discovery
+// endpoints, as opposed to a proxy client's CONNECT or absolute-form request.
+export function isPatchPath(url) {
+  if (typeof url !== 'string' || !url.startsWith('/')) return false;
+  const path = url.split('?')[0];
+  return path === '/healthz' || path === '/server.json';
+}
+
+// Access policy for patch clients, separate from the proxy clients' policy.
+export function patchClientPermitted(server, ip) {
+  if (server.local) return ip === server.listen;
+  if (server.clients) return server.clients.has(ip);
+  return true;
+}
+
 // Handles origin-form GET/HEAD /healthz and /server.json. Returns true when it
 // answered the request.
 export function servePatchServer(req, res, routed) {
   if (!routed.patchServer) return false;
-  if (!req.url.startsWith('/')) return false;
+  if (!isPatchPath(req.url)) return false;
   const path = req.url.split('?')[0];
-  if (path !== '/healthz' && path !== '/server.json') return false;
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     send(req, res, 405, 'Method Not Allowed\n', 'text/plain; charset=utf-8', { Allow: 'GET, HEAD' });
     return true;

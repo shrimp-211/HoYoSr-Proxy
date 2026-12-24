@@ -10,7 +10,9 @@ import { endToEnd, noTransform, respond } from './response.mjs';
 import { refuse, session, tunnel } from './tunnel.mjs';
 import { createAuthority } from './x509.mjs';
 import { isGatewayPath } from './patch.mjs';
-import { preparePatchServer, servePatchServer } from './patch-server.mjs';
+import {
+  isPatchPath, patchClientPermitted, preparePatchServer, servePatchServer,
+} from './patch-server.mjs';
 
 function fail(res, code) {
   if (res.destroyed || res.writableEnded) return;
@@ -146,7 +148,12 @@ export async function start(config) {
     const routed = control.route(req.socket);
     if (!req.socket[session]) {
       if (!control.permits(req.socket.remoteAddress)) return fail(res, 403);
-      if (servePatchServer(req, res, routed)) return;
+      const patchServer = config.patchServer;
+      if (patchServer && !patchServer.dedicated && isPatchPath(req.url)) {
+        // Patch clients have their own access policy, separate from proxy clients.
+        if (!patchClientPermitted(patchServer, req.socket.remoteAddress)) return fail(res, 403);
+        if (servePatchServer(req, res, routed)) return;
+      }
       if (control.handle(req, res)) return;
       if (!authorized(req, config)) {
         res.setHeader('Proxy-Authenticate', 'Basic realm="HoYo-Proxy"');
@@ -183,12 +190,40 @@ export async function start(config) {
     tunnel(req, socket, head, control.route(socket), inner);
   });
   inner.on('connect', (_req, socket) => refuse(socket, 403));
+
+  // A dedicated listener serves only the patch client's discovery endpoints,
+  // keeping proxy clients and patch clients on separate ports and allowlists.
+  const dedicated = config.patchServer?.dedicated ? config.patchServer : null;
+  let patchListener;
+  if (dedicated) {
+    patchListener = http.createServer(options, (req, res) => {
+      if (stopping) return fail(res, 503);
+      if (!patchClientPermitted(dedicated, req.socket.remoteAddress)) return fail(res, 403);
+      if (!servePatchServer(req, res, control.route(req.socket))) return fail(res, 400);
+    });
+    patchListener.setTimeout(timeoutMs + 1000, socket => socket.destroy());
+    patchListener.maxRequestsPerSocket = 500;
+    patchListener.on('upgrade', (_req, socket) => refuse(socket, 501));
+    patchListener.on('clientError', (_err, socket) => socket.destroy());
+    patchListener.maxConnections = maxConnections;
+    patchListener.on('connection', socket => {
+      if (!patchClientPermitted(dedicated, socket.remoteAddress)) return socket.destroy();
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+    });
+    patchListener.on('connect', (_req, socket) => refuse(socket, 405));
+  }
   server.listen(config.port, config.listen);
   await once(server, 'listening');
+  if (patchListener) {
+    patchListener.listen(dedicated.port, dedicated.listen);
+    await once(patchListener, 'listening');
+  }
 
   let closing;
   return {
     address: server.address(),
+    patchAddress: config.patchServer ? (patchListener ? patchListener.address() : server.address()) : null,
     close(graceMs = 0) {
       if (closing) return closing;
       stopping = true;
@@ -196,11 +231,15 @@ export async function start(config) {
         const timer = setTimeout(() => {
           for (const socket of sockets) socket.destroy();
         }, graceMs);
-        server.close(() => {
+        let pending = patchListener ? 2 : 1;
+        const done = () => {
+          if (--pending > 0) return;
           clearTimeout(timer);
           for (const agent of Object.values(agents)) agent.destroy();
           resolve();
-        });
+        };
+        server.close(done);
+        if (patchListener) patchListener.close(done);
       });
       return closing;
     },

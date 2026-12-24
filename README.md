@@ -17,8 +17,22 @@
 - **只切换已有上游**　复制 [上游示例](config.upstream.example.json) 为 `config.json`，修改为你的 HTTP CONNECT、HTTPS CONNECT 或 SOCKS5 地址。
 - **切换多个后端**　使用 [双服务器配置](config.switch.example.json)，把规则的 `target` 设为 `@server`。面板在当前设备上切换，无需重启代理。
 - **复刻 patch-proxy（自动 CA 解密 + 响应改写 + Ec2b 捕获）**　使用 [patch 示例](config.patch.example.json)，修改 `patchProxy.target` 为自有后端，再按需 `ca install` 信任根证书。
-- **作为 Open Shen 客户端补丁的发现服务端**　在配置中添加 `patchServer`，代理端口会响应 `/server.json` 与 `/healthz`。
+- **作为 Open Shen 客户端补丁的发现服务端**　在配置中添加 `patchServer`，默认与代理共用端口，也可用 `patchServer.listen`/`port` 为补丁客户端提供独立端口和独立白名单。
 - **生成修补文件 / 服务端配置**　使用 `ca export`、`server-json`、`patch-config`、`server-toml` 命令，见下文。
+
+## 两种客户端
+
+本工具同时服务两类用途不同的客户端，二者的请求形式、访问控制与监听彼此区分：
+
+| | 代理客户端 | 补丁客户端（Open Shen 客户端补丁） |
+| --- | --- | --- |
+| 是什么 | 浏览器、手机或游戏把 HTTP/HTTPS 代理指向本工具 | 加载 Open Shen 客户端补丁，用 `--server` 或 `config.toml` 直连本工具获取发现文件 |
+| 请求形式 | `CONNECT` 隧道、absolute-form `GET http://…` | origin-form `GET /server.json`、`GET /healthz` |
+| 相关配置 | `rules`、`patchProxy`、`mitm`/`tls`、上游代理、面板切换 | `patchServer`、`server.json`、`server-json`/`patch-config` 生成物 |
+| 访问控制 | 顶层 `allowedClients`、`proxyAuthEnv`、`panel` | `patchServer.allowedClients`、独立 `patchServer.listen`/`port` |
+| 是否需要信任 CA | 要让代理解密 HTTPS 时必须信任内置 CA（`ca install`） | 不需要 |
+
+默认情况下 `patchServer` 与代理客户端共用代理端口；只要填写 `patchServer.listen` 或 `patchServer.port`，补丁客户端就改走独立的补丁端口：代理端口不再响应 `/server.json` 与 `/healthz`，补丁端口也只响应这两个发现端点，拒绝代理请求与 `CONNECT`。两类客户端都可以通过面板切换线路（`@target` / `@server`）。
 
 ## 立即试用服务器切换
 
@@ -188,7 +202,7 @@ node src/cli.mjs ca install     # Windows 调用 certutil（机器库→用户�
 
 ## 服务端模式（`/server.json` 与 `/healthz`）
 
-配置 `patchServer` 后，代理端口在原有代理/面板功能之外，还会以 origin-form 响应两个发现端点，供 Open Shen 客户端补丁和启动器使用：
+配置 `patchServer` 后面向**补丁客户端**提供两个 origin-form 发现端点，供 Open Shen 客户端补丁和启动器使用：
 
 - `GET /healthz`：返回 `200` 与 `ok`，用于就绪探测。
 - `GET /server.json`：返回符合客户端补丁校验规则的发现文件，包含 `sdkServer`、`dispatchServer`、`dispatchKey`（RSA-2048 SPKI PEM）、可选 `sdkKey` 与 `socials`。
@@ -197,6 +211,8 @@ node src/cli.mjs ca install     # Windows 调用 certutil（机器库→用户�
 {
   "patchProxy": { "target": "https://server.example" },
   "patchServer": {
+    "listen": "127.0.0.1",
+    "port": 8080,
     "sdkServer": "@target",
     "dispatchServer": "@target",
     "socials": { "discord": "https://discord.gg/x", "homepage": "https://server.example" }
@@ -212,8 +228,15 @@ node src/cli.mjs ca install     # Windows 调用 certutil（机器库→用户�
 | `dispatchKeyFile` | `patch/dispatch-key.pem` | PEM 公钥或私钥（自动导出公钥）；缺省时在该路径生成 RSA-2048 私钥并持久化，重启复用 |
 | `sdkKey` | 无 | 可选 `<RSAKeyValue>` XML |
 | `socials` | `{}` | 允许 `youtube`、`twitter`、`discord`、`reddit`、`messenger`、`whatsapp`、`homepage`；值必须是不含用户名的 `http(s)` 链接，空字符串忽略 |
+| `listen` / `port` | 与代理客户端共用 | 两项都省略时共用代理监听地址；填写任意一项即启用独立补丁监听（省略项沿用代理监听的值），不能与代理监听完全相同（端口 0 除外） |
+| `allowedClients` | 共用端口时沿用顶层策略；独立非回环监听时必填 | 补丁客户端专用私有 IPv4 白名单（RFC 1918 与 100.64.0.0/10），与代理客户端白名单分开 |
 
-`@target` 按当前设备在面板中选择的线路动态解析，因此切换服务器后 `/server.json` 会随之变化。发现端点不要求代理 Basic 认证，但非回环监听仍受 `allowedClients` 限制。
+行为说明：
+
+- **共用代理端口（默认）**：先通过代理客户端的 IP 白名单，命中补丁路径后再检查 `patchServer.allowedClients`（若设置，则只允许这些地址访问发现端点；未设置则沿用代理策略）。代理 Basic 认证只约束代理请求，不约束发现端点。
+- **独立补丁监听**：只响应 `GET/HEAD /healthz` 与 `/server.json`；对 `CONNECT` 返回 405，对其他代理请求或路径返回 400。代理端口此时不再响应发现端点（按普通代理请求返回 400）。补丁客户端与代理客户端因此可以使用不同的端口和不同的白名单。
+- 回环监听不接受 `allowedClients`，也无需该项。
+- `@target` 按当前设备在面板中选择的线路动态解析，因此切换服务器后 `/server.json` 会随之变化；补丁客户端切换线路使用其来源 IP 对应的设备选择。
 
 ## 生成修补文件与服务端配置
 
@@ -272,7 +295,7 @@ node src/cli.mjs server-toml --out open-shen.toml \
 | `panel` | 关闭 | 设置为 `{}` 启用本机面板。非回环地址需指定 `tokenEnv`，对应环境变量保存 16–256 位可见 ASCII 令牌。可选 `remember` 按设备保存选择 |
 | `ca` | `patch/hoyo-ca.pem` 等 | 内置 CA 的 `certFile`、`keyFile`、`commonName`、`organization`，路径相对配置文件 |
 | `patchProxy` | 关闭 | patch-proxy 兼容模式，字段见上文 |
-| `patchServer` | 关闭 | `/server.json` 与 `/healthz` 发现端点，字段见上文 |
+| `patchServer` | 关闭 | 面向补丁客户端的 `/server.json` 与 `/healthz` 发现端点及可选独立监听/白名单，字段见上文 |
 
 每条规则包含以下字段。
 
@@ -289,7 +312,7 @@ node src/cli.mjs server-toml --out open-shen.toml \
 - 仅处理客户端显式发给代理的流量。不会修改系统代理或注入游戏进程；内置 CA 只在你显式运行 `ca install`/`--install-ca` 或自行导入证书时进入信任库。RSA 公钥替换、URL 改写与 Ec2b 捕获只在显式配置的 `patchProxy` 或规则 `patch` 上生效。
 - TLS 终止模式支持 HTTP/1.1。普通 CONNECT 隧道可透明承载其他 TLS 应用协议。支持 SOCKS5 上游。客户端入口仅接受 HTTP 代理协议，不支持 SOCKS 入站、明文 HTTP Upgrade、UDP 或 QUIC。
 - `400` 通常表示请求格式或隧道内 Host 不匹配。`403` 表示分流策略拒绝、端口或地址受限，或证书未覆盖请求域名。`502` 请检查后端端口、协议及证书信任。`504` 请检查后端响应时间。
-- `EADDRINUSE` 表示端口已占用。修改 `port` 后同步更新客户端代理设置。
+- `EADDRINUSE` 表示端口已占用（包括独立补丁监听端口）。修改端口后同步更新对应客户端的设置：代理客户端更新 HTTP/HTTPS 代理地址，补丁客户端更新 `--server` 或 `config.toml` 中的 `address`/`port`。
 - 代理不记录请求头和正文。`patch/` 下的 CA 私钥、Ec2b 捕获文件与 `open-shen.toml` 已被 `.gitignore` 忽略，请勿提交或分发。
 
 ## 开发与测试

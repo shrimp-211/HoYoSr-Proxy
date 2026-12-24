@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import http from 'node:http';
 import { configure } from '../src/config.mjs';
 import { generateRsaKeyPair, parseServerJson, publicKeyPemFrom } from '../src/openshen.mjs';
-import { listen, proxy, request } from './helpers.mjs';
+import { patchClientPermitted } from '../src/patch-server.mjs';
+import { listen, proxy, request, connect } from './helpers.mjs';
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), 'hoyo-server-'));
@@ -127,6 +128,98 @@ test('@target follows the server selected in the panel for each device', async t
   assert.equal(parsed.dispatchServer, 'http://127.0.0.1:' + two);
   assert.equal(parsed.dispatchKey.trim(),
     publicKeyPemFrom(readFileSync(join(dir, 'patch', 'dispatch-key.pem'), 'utf8')).trim());
+});
+
+test('a dedicated patch listener separates patch clients from proxy clients', async t => {
+  const dir = tempDir(t);
+  const targetPort = await listen(t, http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ host: req.headers.host }));
+  }));
+  const target = 'http://127.0.0.1:' + targetPort;
+  const server = await proxy(t, undefined, {}, {
+    patchProxy: { target },
+    patchServer: { listen: '127.0.0.1', port: 0, socials: { discord: 'https://discord.gg/x' } },
+  }, dir);
+  assert.equal(server.patchAddress.address, '127.0.0.1');
+  assert.notEqual(server.patchAddress.port, server.address.port);
+
+  const patchClient = { address: server.patchAddress };
+  const health = await request(patchClient, '/healthz');
+  assert.equal(health.status, 200);
+  assert.equal(health.body.toString(), 'ok\n');
+  const doc = parseServerJson(200, (await request(patchClient, '/server.json')).body);
+  assert.ok(doc);
+  assert.equal(doc.sdkServer, target);
+  assert.equal(doc.dispatchServer, target);
+  assert.deepEqual(doc.socials.map(item => item.network), ['discord']);
+
+  // Proxy clients cannot use the proxy port for discovery when a dedicated listener exists.
+  assert.equal((await request(server, '/server.json')).status, 400);
+  // Patch clients cannot use the dedicated port as a proxy.
+  assert.equal((await request(patchClient, 'http://api.hoyoverse.com/ping')).status, 400);
+  const tunnel = await connect(t, patchClient, 'api.hoyoverse.com:443');
+  assert.equal(tunnel.status, 405);
+  assert.equal((await request(patchClient, '/other')).status, 400);
+  // Proxy clients keep working on the proxy port.
+  const proxied = await request(server, 'http://api.hoyoverse.com/ping');
+  assert.equal(proxied.status, 200);
+  assert.equal(JSON.parse(proxied.body).host, '127.0.0.1:' + targetPort);
+});
+
+test('patchServer listener and client policy are validated', () => {
+  assert.throws(() => configure({
+    port: 7896,
+    patchProxy: { target: 'http://127.0.0.1:21000' },
+    patchServer: { listen: '127.0.0.1', port: 7896 },
+  }), /different port or address/);
+  const dedicated = configure({
+    port: 7896,
+    patchProxy: { target: 'http://127.0.0.1:21000' },
+    patchServer: { port: 8080 },
+  });
+  assert.equal(dedicated.patchServer.dedicated, true);
+  assert.equal(dedicated.patchServer.listen, '127.0.0.1');
+  assert.equal(dedicated.patchServer.port, 8080);
+  assert.equal(dedicated.patchServer.local, true);
+
+  assert.throws(() => configure({
+    patchProxy: { target: 'http://127.0.0.1:21000' },
+    patchServer: { listen: '192.168.1.10', port: 8080 },
+  }), /requires patchServer\.allowedClients/);
+  const lan = configure({
+    patchProxy: { target: 'http://127.0.0.1:21000' },
+    patchServer: { listen: '192.168.1.11', port: 8080, allowedClients: ['192.168.1.20'] },
+  });
+  assert.equal(lan.patchServer.local, false);
+  assert.equal(patchClientPermitted(lan.patchServer, '192.168.1.20'), true);
+  assert.equal(patchClientPermitted(lan.patchServer, '192.168.1.21'), false);
+
+  const shared = configure({
+    listen: '192.168.1.10', port: 7896, allowedClients: ['192.168.1.20'],
+    patchProxy: { target: 'http://127.0.0.1:21000' },
+    patchServer: { allowedClients: ['192.168.1.21'] },
+  });
+  assert.equal(shared.patchServer.dedicated, false);
+  assert.equal(patchClientPermitted(shared.patchServer, '192.168.1.21'), true);
+  assert.equal(patchClientPermitted(shared.patchServer, '192.168.1.20'), false);
+
+  assert.throws(() => configure({
+    patchProxy: { target: 'http://127.0.0.1:21000' },
+    patchServer: { allowedClients: ['192.168.1.20'] },
+  }), /non-loopback listen address/);
+  assert.throws(() => configure({
+    patchProxy: { target: 'http://127.0.0.1:21000' },
+    patchServer: { listen: '0.0.0.0', port: 8080, allowedClients: ['192.168.1.20'] },
+  }), /loopback or one private/);
+  assert.throws(() => configure({
+    patchProxy: { target: 'http://127.0.0.1:21000' },
+    patchServer: { listen: '192.168.1.11', port: 8080, allowedClients: ['8.8.8.8'] },
+  }), /private client/);
+  assert.throws(() => configure({
+    patchProxy: { target: 'http://127.0.0.1:21000' },
+    patchServer: { port: 70000 },
+  }), /patchServer\.port/);
 });
 
 test('patchServer configuration is validated', () => {

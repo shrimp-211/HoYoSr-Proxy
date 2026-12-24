@@ -7,6 +7,8 @@
     "ec2bFile": "patch/ec2b.bin"
   },
   "patchServer": {
+    "listen": "127.0.0.1",
+    "port": 8080,
     "sdkServer": "@target",
     "dispatchServer": "@target"
   }

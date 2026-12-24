@@ -120,8 +120,32 @@ function parseAuthority(input, directory) {
   };
 }
 
-function parsePatchServer(input, directory, hasPatchProxy) {
-  fields(input, ['sdkServer', 'dispatchServer', 'dispatchKey', 'dispatchKeyFile', 'sdkKey', 'socials'], 'patchServer');
+function parsePatchServer(input, directory, hasPatchProxy, proxy) {
+  fields(input, ['sdkServer', 'dispatchServer', 'dispatchKey', 'dispatchKeyFile', 'sdkKey', 'socials',
+    'listen', 'port', 'allowedClients'], 'patchServer');
+  const dedicated = input.listen !== undefined || input.port !== undefined;
+  const listen = input.listen ?? proxy.listen;
+  if (typeof listen !== 'string') throw new Error('patchServer.listen must be a loopback or private IPv4 address');
+  const local = ['127.0.0.1', '::1'].includes(listen);
+  if (!local && !privateIP(listen)) {
+    throw new Error('patchServer.listen must be loopback or one private LAN/VPN IPv4 address');
+  }
+  const port = input.port === undefined ? proxy.port : integer(input.port, 0, 65535, 'patchServer.port');
+  if (dedicated && port !== 0 && listen === proxy.listen && port === proxy.port) {
+    throw new Error('patchServer must use a different port or address from the proxy listener ' +
+      '(set patchServer.listen or patchServer.port, or omit both to share the proxy port)');
+  }
+  const clients = input.allowedClients === undefined ? null
+    : new Set(list(input.allowedClients, 'patchServer.allowedClients', ip => {
+      if (!privateIP(ip)) throw new Error('Use individual private client IPv4 addresses');
+      return ip;
+    }));
+  if (dedicated && !local && !clients?.size) {
+    throw new Error('Non-loopback patchServer.listen requires patchServer.allowedClients');
+  }
+  if (local && input.allowedClients !== undefined) {
+    throw new Error('patchServer.allowedClients requires a non-loopback listen address');
+  }
   const origin = (value, label) => {
     if (value === '@target') {
       if (!hasPatchProxy) throw new Error('patchServer.' + label + ' "@target" requires patchProxy');
@@ -181,7 +205,10 @@ function parsePatchServer(input, directory, hasPatchProxy) {
       socials[key] = link;
     }
   }
-  return { sdkServer, dispatchServer, sdkKey, dispatchKeyPem, dispatchKeyFile, socials };
+  return {
+    sdkServer, dispatchServer, sdkKey, dispatchKeyPem, dispatchKeyFile, socials,
+    dedicated, listen, port, clients, local,
+  };
 }
 
 function parseRule(input, directory) {
@@ -359,7 +386,7 @@ export function configure(input, directory = process.cwd()) {
     patchProxy = { target: proxy.target, domains };
   }
   const patchServer = input.patchServer === undefined ? undefined
-    : parsePatchServer(input.patchServer, directory, patchProxy !== undefined);
+    : parsePatchServer(input.patchServer, directory, patchProxy !== undefined, { listen, port });
   const servers = new Map();
   const entries = input.servers === undefined ? [{ id: 'default', name: '默认线路' }] : input.servers;
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > 64) throw new Error('Expected 1–64 servers');

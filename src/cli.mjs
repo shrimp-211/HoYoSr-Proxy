@@ -141,7 +141,12 @@ async function serve(args) {
   console.log('HoYo-Proxy listening on http://' + host + ':' + port + ' (' +
     (path ?? 'built-in defaults') + ')');
   if (config.panel) console.log('Server panel: http://' + host + ':' + port + '/');
-  if (config.patchServer) console.log('Patch server: http://' + host + ':' + port + '/server.json');
+  if (config.patchServer) {
+    const patch = proxy.patchAddress;
+    const patchHost = patch.address.includes(':') ? '[' + patch.address + ']' : patch.address;
+    console.log('Patch server: http://' + patchHost + ':' + patch.port + '/server.json' +
+      (config.patchServer.dedicated ? ' (dedicated patch client listener)' : ' (shared with proxy port)'));
+  }
   const shutdown = () => proxy.close(3000);
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
